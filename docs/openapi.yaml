@@ -1,0 +1,1054 @@
+openapi: 3.0.3
+info:
+  title: 画韵新生 API
+  description: |
+    画韵新生（HuaYun XinSheng）后端 REST API 文档。
+
+    ## 认证方式
+    所有需要认证的接口通过 HTTP-only Cookie（`app_session_id`）鉴权。
+    登录或注册成功后 Cookie 自动设置，后续请求携带即可。
+
+    ## 积分说明
+    每次提交修复任务消耗 1 积分。注册赠送 10 积分。
+    开启 `ACADEMIC_MODE=true` 时跳过积分扣除（开发/演示用）。
+  version: 1.1.0
+  contact:
+    name: 画韵新生开发团队
+
+servers:
+  - url: http://localhost:3000
+    description: 本地开发服务器
+  - url: https://web.hyxs.us.ci
+    description: 生产环境
+
+tags:
+  - name: 健康检查
+    description: 服务状态
+  - name: 认证
+    description: 注册、登录、登出
+  - name: 修复任务
+    description: AI 图像修复与生成任务
+  - name: 画廊
+    description: 作品浏览与搜索
+  - name: 用户
+    description: 用户信息与仪表盘
+  - name: 数字人
+    description: 历史文化人物数字人视频生成
+  - name: AI 健康
+    description: AI 模型服务可达性检测
+
+paths:
+
+  # ─── 健康检查 ───────────────────────────────────────────────
+
+  /api/health:
+    get:
+      tags: [健康检查]
+      summary: 服务健康检查
+      responses:
+        '200':
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  timestamp:
+                    type: string
+                    format: date-time
+
+  # ─── 认证 ────────────────────────────────────────────────────
+
+  /api/auth/register:
+    post:
+      tags: [认证]
+      summary: 用户注册
+      description: 注册新账号，自动赠送 10 积分，成功后设置 app_session_id Cookie。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, name, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: user@example.com
+                name:
+                  type: string
+                  maxLength: 100
+                  example: 张三
+                password:
+                  type: string
+                  minLength: 6
+                  maxLength: 128
+                  example: mypassword123
+      responses:
+        '200':
+          description: 注册成功
+          headers:
+            Set-Cookie:
+              description: app_session_id（HTTP-only）
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: 邮箱已被注册
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/login:
+    post:
+      tags: [认证]
+      summary: 用户登录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+      responses:
+        '200':
+          description: 登录成功
+          headers:
+            Set-Cookie:
+              description: app_session_id（HTTP-only，7天有效）
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: 邮箱或密码错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 请求频率超限（15分钟内最多10次）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/auth/logout:
+    post:
+      tags: [认证]
+      summary: 退出登录
+      description: 清除 app_session_id Cookie。
+      responses:
+        '200':
+          description: 已退出
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+
+  /api/auth/me:
+    get:
+      tags: [认证]
+      summary: 获取当前登录用户信息
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 当前用户信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: '#/components/schemas/UserInfo'
+                  credits:
+                    type: integer
+                    description: 当前积分余额
+                    example: 8
+                  subscription:
+                    $ref: '#/components/schemas/Subscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ─── 修复任务 ─────────────────────────────────────────────────
+
+  /api/restoration/calligraphy:
+    post:
+      tags: [修复任务]
+      summary: 书法生成（LUO-Calli 专用路由）
+      description: |
+        使用 LUO-Calli 模型（One-DM，端口 5003）生成书法字图。
+        接受纯文本 JSON，不需要上传文件。
+        返回任务 ID，需通过 `GET /api/restoration/:id` 轮询结果。
+        结果为多张单字 PNG 图片（按诗文字序排列）。
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [poem, style_wid]
+              properties:
+                poem:
+                  type: string
+                  description: 诗文内容（非空）
+                  example: 床前明月光
+                style_wid:
+                  type: string
+                  description: 书法家风格编号
+                  enum: ['02', '03', '04', '08', '09', '10']
+                  example: '08'
+            examples:
+              李白诗句:
+                value:
+                  poem: 床前明月光
+                  style_wid: '08'
+      responses:
+        '201':
+          description: 任务创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/restoration/ink-painting:
+    post:
+      tags: [修复任务]
+      summary: 山水画生成（FHS-adapter 专用路由）
+      description: |
+        使用 FHS-adapter 模型（端口 5009）生成文本引导的中国山水画。
+        JSON body，无文件上传。扣除 1 积分。
+        返回任务 ID，通过 `GET /api/restoration/:id` 轮询结果。
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt1, prompt2, prompt3, prompt4]
+              properties:
+                prompt1:
+                  type: string
+                  description: 历史背景描述
+                  example: 由明代的艺术家项元汴所画的作品《墨荷图立轴》。
+                prompt2:
+                  type: string
+                  description: 画面内容描述
+                  example: 这幅山水画综合了书画和花卉元素...
+                prompt3:
+                  type: string
+                  description: 意境/情绪描述
+                  example: 这是一幅具有道法自然哲学意境的山水画。
+                prompt4:
+                  type: string
+                  description: 诗句
+                  example: 江山如此多娇，引无数英雄竞折腰。
+      responses:
+        '201':
+          description: 任务创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          description: 积分不足
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/restoration/callipaint:
+    post:
+      tags: [修复任务]
+      summary: 书画山水画生成（CalliPaint 专用路由）
+      description: |
+        使用 CalliPaint 模型（端口 5010）生成融入书法的中国山水画。
+        JSON body，无文件上传。`texts` 字符串会被自动拆分为单字数组。
+        扣除 1 积分。返回任务 ID，通过 `GET /api/restoration/:id` 轮询结果。
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [texts, full_prompt]
+              properties:
+                texts:
+                  type: string
+                  description: 诗文文本（每个字自动拆分为数组）
+                  example: 孤舟蓑笠翁
+                full_prompt:
+                  type: string
+                  description: 全景描述
+                  example: A traditional Chinese landscape painting of a lone fisherman...
+                element_prompt:
+                  type: string
+                  description: 物象描述（可选）
+                  example: Lone fisherman, straw raincoat, small boat...
+                mood_prompt:
+                  type: string
+                  description: 氛围描述（可选）
+                  example: Solitary, peaceful, contemplative...
+                style_prompt:
+                  type: string
+                  description: 画风描述（可选）
+                  example: Traditional Chinese ink wash painting...
+      responses:
+        '201':
+          description: 任务创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          description: 积分不足
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/restoration:
+    post:
+      tags: [修复任务]
+      summary: 提交图像修复/生成任务
+      description: |
+        通用图像修复接口（`multipart/form-data`）。支持的任务类型：
+
+        | type | 模型 | 必须字段 | 可选字段 |
+        |------|------|---------|---------|
+        | `ancient-painting` | SGRGAN | `file`（破损图）| `mask`（白色=待修复区域）|
+        | `fusion-repair` | IGILR (Mamba) | `file`（破损图）、`mask`（mask图）| — |
+        | `mural` | DCADif | `file`（破损图）、`sketch`（线稿图）| — |
+        | `mural-semantic` | M3SFormer | `file`（破损图）、`mask`（mask图）| — |
+        | `outline` | Relic2Contour | `file` | — |
+        | `stele` | SGRGAN | `file` | `mask` |
+        | `semantic-segmentation` | YOLOv8Seg | `file` | — |
+        | `super-resolution` | ConvSRGAN | `file` | `parameters.scale`（0-100，映射到 2-8x）|
+        | `style-transfer` | CE-CycleGAN | `file`（真实照片）| — |
+        | `pattern-generation` | SGCGAN | `file`（线稿图）| `mask`（风格参考图）|
+        | `text-colorization` | M3FPainter | 批量脚本推理（非标准 REST）| — |
+        | `multi-view` | AdaMPI | `file`（图像）、`mask`（视差图 disparity）| 返回 MP4 视频 |
+
+        > **注意**：`calligraphy` 类型有专用路由，请使用 `POST /api/restoration/calligraphy`。
+        > **注意**：`text-colorization`（M3FPainter）通过客户端脚本批量调用远程服务器 127.0.0.1:8000，非标准单张 REST API。
+        > **注意**：`multi-view`（AdaMPI）运行在远程服务器 127.0.0.1:5000，返回 MP4 视频而非图片。
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [type, file]
+              properties:
+                type:
+                  type: string
+                  enum:
+                    - ancient-painting
+                    - fusion-repair
+                    - mural
+                    - mural-semantic
+                    - outline
+                    - stele
+                    - semantic-segmentation
+                    - super-resolution
+                    - style-transfer
+                    - pattern-generation
+                    - text-colorization
+                    - fda-chi
+                    - clpotr
+                    - multi-view
+                  description: 任务类型
+                file:
+                  type: string
+                  format: binary
+                  description: 主图像文件（必须）
+                mask:
+                  type: string
+                  format: binary
+                  description: |
+                    Mask 图（SGRGAN/IGILR/M3SFormer：白色区域为待修复部分）
+                    SGCGAN 类型时作为风格参考图（style image）
+                    AdaMPI (multi-view) 类型时作为视差图（disparity map）
+                sketch:
+                  type: string
+                  format: binary
+                  description: 线稿图（DCADif/mural 类型使用）
+                algorithm:
+                  type: string
+                  description: 指定算法（可选，默认由 type 决定）
+                parameters:
+                  type: string
+                  description: |
+                    额外参数，JSON 字符串格式。
+                    ConvSRGAN：`{"scale": 50}` （0-100 对应 2-8x 放大倍数）
+                  example: '{"scale": 75}'
+                prompt:
+                  type: string
+                  description: 文本提示（text-colorization/M3FPainter 类型使用）
+                prompt1:
+                  type: string
+                  description: 历史背景（fda-chi 类型使用）
+                prompt2:
+                  type: string
+                  description: 内容描述（fda-chi 类型使用）
+                prompt3:
+                  type: string
+                  description: 情绪表达（fda-chi 类型使用）
+                prompt4:
+                  type: string
+                  description: 诗句（fda-chi 类型使用）
+      responses:
+        '201':
+          description: 任务创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          description: 积分不足
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+    get:
+      tags: [修复任务]
+      summary: 获取当前用户的修复任务列表（分页）
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+          description: 页码
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+          description: 每页条数
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/RestorationItem'
+                      total:
+                        type: integer
+                      page:
+                        type: integer
+                      limit:
+                        type: integer
+                      totalPages:
+                        type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/restoration/{id}:
+    get:
+      tags: [修复任务]
+      summary: 查询修复任务状态与结果
+      description: |
+        轮询此接口获取任务进度。建议每 2 秒轮询一次，最多 150 次（约 5 分钟）。
+
+        `status` 状态值说明：
+        - `pending` — 排队中
+        - `processing` — AI 模型处理中
+        - `completed` — 处理完成，`resultUrls` 可用
+        - `failed` — 处理失败，见 `errorMessage`
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+          description: 任务 ID（由提交接口返回）
+      responses:
+        '200':
+          description: 任务详情
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/RestorationDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 无权访问（非任务所有者）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 任务不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ─── 画廊 ────────────────────────────────────────────────────
+
+  /api/gallery/{category}:
+    get:
+      tags: [画廊]
+      summary: 获取指定分类的画廊图片
+      description: 返回静态图片资源 + 用户投稿（已公开的）合并列表。
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 画廊分类标识（如 ancient-painting、mural 等）
+          example: ancient-painting
+      responses:
+        '200':
+          description: 画廊内容
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  category:
+                    type: string
+                  meta:
+                    type: object
+                    description: 分类元信息（标题、描述等）
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GalleryItem'
+                  total:
+                    type: integer
+
+  /api/gallery/search:
+    get:
+      tags: [画廊]
+      summary: 搜索画廊作品
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 100
+          description: 搜索关键词（匹配标题、描述、分类）
+      responses:
+        '200':
+          description: 搜索结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query:
+                    type: string
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/GalleryItem'
+                  total:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  # ─── 用户 ────────────────────────────────────────────────────
+
+  /api/user/dashboard:
+    get:
+      tags: [用户]
+      summary: 获取用户仪表盘数据
+      description: 返回用户信息、积分余额、订阅状态、最近5条修复记录、画廊投稿数量。
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 仪表盘数据
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: '#/components/schemas/UserInfo'
+                  creditBalance:
+                    type: integer
+                    example: 8
+                  subscription:
+                    $ref: '#/components/schemas/Subscription'
+                  recentRestorations:
+                    type: array
+                    maxItems: 5
+                    items:
+                      $ref: '#/components/schemas/RestorationItem'
+                  galleryItemsCount:
+                    type: integer
+                    example: 3
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: 用户不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ─── 订阅 ──────────────────────────────────────────────────
+
+  /api/subscription/:
+    get:
+      tags: [订阅]
+      summary: 获取当前用户订阅信息
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription:
+                    nullable: true
+                    $ref: '#/components/schemas/Subscription'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/subscription/cancel:
+    post:
+      tags: [订阅]
+      summary: 取消当前订阅
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 取消成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  message:
+                    type: string
+                    example: Subscription canceled successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ─── 数字人 ──────────────────────────────────────────────────
+
+  /api/digital-human/generate-video:
+    post:
+      tags: [数字人]
+      summary: 生成历史文化人物数字人视频
+      description: |
+        使用视频生成模型生成历史文化人物的短视频（含语音和环境音效）。
+        返回视频 ID，需通过 `GET /api/digital-human/video-status/:videoId` 轮询结果。
+        视频时长约 8 秒，16:9 比例。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [characterId]
+              properties:
+                characterId:
+                  type: string
+                  description: 历史人物 ID
+                  enum:
+                    - libai
+                    - dufu
+                    - sushi
+                    - wangwei
+                    - xinqiji
+                    - liqingzhao
+                    - yuefei
+                    - huoqubing
+                    - mulan
+                    - guanyu
+                  example: libai
+      responses:
+        '200':
+          description: 视频生成任务已提交
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  videoId:
+                    type: string
+                    description: 视频任务 ID（用于轮询状态）
+                    example: gen-xxxxxxxx
+                  status:
+                    type: string
+                    enum: [pending, processing]
+                    example: pending
+        '400':
+          description: 无效的人物 ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: AI 网关调用失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: AI 网关未配置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/digital-human/video-status/{videoId}:
+    get:
+      tags: [数字人]
+      summary: 查询数字人视频生成状态
+      description: |
+        轮询视频生成进度。建议每 3-5 秒轮询一次。
+
+        状态值说明：
+        - `pending` — 排队中
+        - `processing` — 生成中
+        - `succeeded` — 生成完成，`url` 可用
+        - `failed` — 生成失败，`error` 有描述
+      parameters:
+        - name: videoId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: 由 generate-video 接口返回的视频 ID
+          example: gen-xxxxxxxx
+      responses:
+        '200':
+          description: 视频状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  videoId:
+                    type: string
+                    example: gen-xxxxxxxx
+                  status:
+                    type: string
+                    enum: [pending, processing, succeeded, failed]
+                    example: succeeded
+                  url:
+                    type: string
+                    nullable: true
+                    description: 视频下载 URL（succeeded 后可用）
+                    example: https://storage.example.com/video.mp4
+                  error:
+                    type: string
+                    nullable: true
+                    description: 失败时的错误描述
+        '502':
+          description: AI 网关调用失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  # ─── AI 健康检测 ──────────────────────────────────────────────
+
+  /api/ai/health:
+    get:
+      tags: [AI 健康]
+      summary: 检测所有 AI 模型服务状态
+      description: |
+        无需认证。检测所有内网 AI Flask 服务的连通性与延迟。
+
+        | 模型 | 地址 | 对应类型 |
+        |------|------|---------|
+        | SGRGAN | 127.0.0.1:5002 | ancient-painting, stele |
+        | IGILR | 127.0.0.1:5000 | fusion-repair |
+        | DCADif | 127.0.0.1:5004 | mural |
+        | Relic2Contour | 127.0.0.1:5001 | outline |
+        | LuoCalli | 127.0.0.1:5003 | calligraphy |
+        | M3SFormer | 127.0.0.1:25565 | mural-semantic |
+        | YOLOv8Seg | 127.0.0.1:5005 | semantic-segmentation |
+        | ConvSRGAN | 127.0.0.1:5006 | super-resolution |
+        | CECycleGAN | 127.0.0.1:5007 | style-transfer |
+        | SGCGAN | 127.0.0.1:5008 | pattern-generation |
+        | M3FPainter | 127.0.0.1:8000 | text-colorization |
+        | AdaMPI | 127.0.0.1:5000 | multi-view |
+      responses:
+        '200':
+          description: 各 AI 服务健康状态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        ok:
+                          type: boolean
+                        latency:
+                          type: integer
+                          description: 响应延迟（毫秒）
+                        error:
+                          type: string
+                          description: 不可达时的错误描述
+              example:
+                success: true
+                data:
+                  SGRGAN:
+                    ok: true
+                    latency: 12
+                  DCADif:
+                    ok: false
+                    error: 服务未启动
+
+# ─── 组件 ─────────────────────────────────────────────────────
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: app_session_id
+      description: HTTP-only JWT Cookie，登录/注册后自动设置
+
+  schemas:
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: 错误描述
+      example:
+        error: Authentication required
+
+    UserInfo:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 1
+        email:
+          type: string
+          example: user@example.com
+        name:
+          type: string
+          example: 张三
+        createdAt:
+          type: integer
+          description: Unix 时间戳（毫秒）
+          example: 1700000000000
+
+    Subscription:
+      type: object
+      nullable: true
+      properties:
+        id:
+          type: integer
+        plan_id:
+          type: string
+        status:
+          type: string
+          enum: [active, canceled, past_due]
+        current_period_start:
+          type: string
+          format: date-time
+        current_period_end:
+          type: string
+          format: date-time
+
+    AuthResponse:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/UserInfo'
+        credits:
+          type: integer
+          example: 10
+
+    JobCreated:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          properties:
+            id:
+              type: string
+              description: 任务 ID（用于轮询状态）
+              example: '42'
+            status:
+              type: string
+              enum: [pending, processing, completed, failed]
+              example: pending
+            type:
+              type: string
+              example: ancient-painting
+
+    RestorationDetail:
+      type: object
+      properties:
+        id:
+          type: string
+          example: '42'
+        type:
+          type: string
+          example: ancient-painting
+        status:
+          type: string
+          enum: [pending, processing, completed, failed]
+        inputFileUrl:
+          type: string
+          description: 上传的原图访问路径
+          example: /uploads/image-1234567890.jpg
+        resultUrls:
+          type: array
+          description: 处理结果图片路径（completed 后可用）
+          items:
+            type: string
+          example:
+            - /uploads/results/ai-result-1234567890-987654321.png
+        algorithm:
+          type: string
+          example: SGRGAN
+        parameters:
+          type: object
+          nullable: true
+          description: 提交时的额外参数
+        errorMessage:
+          type: string
+          nullable: true
+          description: 失败时的错误信息
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    RestorationItem:
+      allOf:
+        - $ref: '#/components/schemas/RestorationDetail'
+      description: 任务列表中的简略项（字段与 RestorationDetail 相同）
+
+    GalleryItem:
+      type: object
+      properties:
+        id:
+          type: string
+          example: static-0
+        url:
+          type: string
+          example: /assets/gallery/ancient-1.jpg
+        title:
+          type: string
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        category:
+          type: string
+          nullable: true
+        isUserSubmitted:
+          type: boolean
+          example: false
+
+  responses:
+    BadRequest:
+      description: 请求参数错误
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: 未登录或 Token 已过期
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
